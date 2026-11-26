@@ -5,6 +5,7 @@ import 'dart:typed_data';
 
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:sqflite_common_porter/sqflite_porter.dart';
+import 'package:sqflite_common_porter/src/sql_parser.dart';
 import 'package:test/test.dart';
 
 Future<Database> openDatabaseInMemoryFromSqlImport(
@@ -165,6 +166,27 @@ void main() {
     db = await openDatabaseInMemoryFromSqlImport(factory, export);
     await checkContent();
 
+    await db.close();
+  });
+  test('import script with comments and a case trigger', () async {
+    var script = '''
+-- Notes; with a trigger
+CREATE TABLE Test (id INTEGER PRIMARY KEY, value TEXT);
+CREATE TABLE TestCopy (value TEXT); /* copied; by the trigger */
+CREATE TRIGGER Copy AFTER INSERT ON Test BEGIN
+  INSERT INTO TestCopy(value)
+    VALUES(CASE WHEN NEW.value IS NULL THEN 'none' ELSE NEW.value END);
+END;
+''';
+    var statements = parseStatements(script);
+    expect(statements, hasLength(3));
+    var db = await openDatabaseInMemoryFromSqlImport(factory, statements);
+    await db.insert('Test', {'value': 'my_value'});
+    await db.insert('Test', {'value': null});
+    expect(await db.query('TestCopy'), [
+      {'value': 'my_value'},
+      {'value': 'none'},
+    ]);
     await db.close();
   });
   test('all types simple', () async {

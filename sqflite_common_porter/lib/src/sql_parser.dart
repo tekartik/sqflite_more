@@ -48,6 +48,31 @@ String unescapeText(String name) {
   return name;
 }
 
+/// The length of the comment starting at [position] in [sql], 0 when none
+/// starts there.
+///
+/// A `--` comment runs to the end of its line (newline included), a `/*`
+/// comment to its `*/`; either runs to the end of [sql] when not closed, as
+/// SQLite reads them.
+int sqlCommentLength(String sql, int position) {
+  if (position + 1 >= sql.length) {
+    return 0;
+  }
+  var codeUnit = sql.codeUnitAt(position);
+  var nextCodeUnit = sql.codeUnitAt(position + 1);
+  if (codeUnit == 45 && nextCodeUnit == 45) {
+    // --
+    var end = sql.indexOf('\n', position + 2);
+    return (end == -1 ? sql.length : end + 1) - position;
+  }
+  if (codeUnit == 47 && nextCodeUnit == 42) {
+    // /*
+    var end = sql.indexOf('*/', position + 2);
+    return (end == -1 ? sql.length : end + 2) - position;
+  }
+  return 0;
+}
+
 class SqlParserIndex {
   int? position;
 
@@ -63,6 +88,10 @@ class SqlParser {
   final String? sql;
   int? position = 0;
 
+  /// Skips the whitespaces and the comments (`--`, `/* */`, see
+  /// [sqlCommentLength]) from [index] (or the parser position).
+  ///
+  /// [skip] moves the parser position past them too.
   void skipWhitespaces({bool? skip, SqlParserIndex? index}) {
     var position = index?.position ?? this.position;
 
@@ -73,9 +102,14 @@ class SqlParser {
       var codeUnit = sql!.codeUnitAt(position!);
       if (isWhitespace(codeUnit)) {
         position++;
-      } else {
-        break;
+        continue;
       }
+      var commentLength = sqlCommentLength(sql!, position);
+      if (commentLength > 0) {
+        position += commentLength;
+        continue;
+      }
+      break;
     }
     if (skip == true) {
       this.position = position;
@@ -125,7 +159,9 @@ class SqlParser {
           if (startCodeUnit != null) {
             sb.writeCharCode(codeUnit);
           } else {
-            if (isWhitespace(codeUnit) || isSeparator(codeUnit)) {
+            if (isWhitespace(codeUnit) ||
+                isSeparator(codeUnit) ||
+                sqlCommentLength(sql!, index.position!) > 0) {
               break;
             } else {
               sb.writeCharCode(codeUnit);
@@ -176,25 +212,49 @@ class SqlParser {
     var startPosition = index.position!;
     bool? isTrigger;
     String? previousToken;
+    String? beforePreviousToken;
     while (true) {
       var token = getNextToken(skip: skip, index: index);
       if (token == ';' || token == null) {
         // The whole text since the statement start (a trigger body included).
         var statement = sql!.substring(startPosition, index.position);
-        isTrigger ??= SqlParser(statement).parseTokens(['create', 'trigger']);
-        // A trigger body holds `;`, the trigger ends with `END;`.
+        isTrigger ??= _isCreateTrigger(statement);
+        // A trigger body holds `;`, the trigger ends with `; END;`: an `END`
+        // closing a `CASE` of the body follows no `;` (sqlite3_complete
+        // reads it the same way).
         if (!isTrigger ||
             token == null ||
-            previousToken?.toLowerCase() == 'end') {
+            (previousToken?.toLowerCase() == 'end' &&
+                beforePreviousToken == ';')) {
           return statement;
         }
       }
 
+      beforePreviousToken = previousToken;
       previousToken = token;
     }
   }
+
+  /// True when [statement] starts with `CREATE [TEMP|TEMPORARY] TRIGGER`.
+  static bool _isCreateTrigger(String statement) {
+    var parser = SqlParser(statement);
+    if (!parser.parseToken('create')) {
+      return false;
+    }
+    if (!parser.parseToken('temp')) {
+      parser.parseToken('temporary');
+    }
+    return parser.parseToken('trigger');
+  }
 }
 
+/// Splits [sql] in statements, each one with its trailing `;` (the last one
+/// may have none).
+///
+/// A `;` inside a string, a quoted name or a comment (`--`, `/* */`) does not
+/// end a statement, nor one inside a trigger body (a trigger ends with
+/// `; END;`). Comments before a statement are dropped, the ones inside are
+/// kept. An empty [sql], or one holding only comments, gives no statement.
 List<String> parseStatements(String? sql) {
   var allParser = SqlParser(sql);
   var index = SqlParserIndex()..position = allParser.position;

@@ -143,5 +143,73 @@ S;
       var sql = 'CREATE TRIGGER t AFTER INSERT ON a BEGIN SELECT 1;';
       expect(parseStatements(sql), [sql]);
     });
+
+    test('parseStatements trigger with case', () {
+      var trigger =
+          'CREATE TRIGGER t AFTER INSERT ON a BEGIN '
+          "UPDATE a SET v = CASE WHEN NEW.v IS NULL THEN 'x' ELSE NEW.v END; "
+          'INSERT INTO b VALUES (CASE NEW.v WHEN 1 THEN 2 END); END;';
+      expect(parseStatements('$trigger\nSELECT 1;'), [trigger, 'SELECT 1;']);
+    });
+
+    test('parseStatements temp trigger', () {
+      for (var temp in ['TEMP', 'temporary']) {
+        var trigger =
+            'CREATE $temp TRIGGER t AFTER INSERT ON a BEGIN SELECT 1; '
+            'SELECT 2; END;';
+        expect(parseStatements('$trigger SELECT 3;'), [trigger, 'SELECT 3;']);
+      }
+    });
+
+    test('sqlCommentLength', () {
+      expect(sqlCommentLength('a -- b\nc', 2), 5);
+      expect(sqlCommentLength('a -- b', 2), 4);
+      expect(sqlCommentLength('a /* b */ c', 2), 7);
+      expect(sqlCommentLength('a /* b', 2), 4);
+      expect(sqlCommentLength('a - b', 2), 0);
+      expect(sqlCommentLength('a / b', 2), 0);
+      expect(sqlCommentLength('a -', 2), 0);
+    });
+
+    test('getNextToken comments', () {
+      var parser = SqlParser('-- c\n/* d */ test--e');
+      expect(parser.getNextToken(skip: true), 'test');
+      expect(parser.getNextToken(skip: true), isNull);
+      expect(parser.atEnd(), isTrue);
+
+      parser = SqlParser('x/* c */y');
+      expect(parser.getNextToken(skip: true), 'x');
+      expect(parser.getNextToken(skip: true), 'y');
+    });
+
+    test('parseStatements comments', () {
+      var sql = '''
+-- a comment; with a semicolon
+CREATE TABLE n (id INTEGER PRIMARY KEY, t TEXT); -- after; the statement
+/* a block; comment */
+INSERT INTO n VALUES (1, 'a'); /* trailing; */ INSERT /* inside; */ INTO n VALUES (2, 'b');
+-- last; comment''';
+      expect(parseStatements(sql), [
+        'CREATE TABLE n (id INTEGER PRIMARY KEY, t TEXT);',
+        "INSERT INTO n VALUES (1, 'a');",
+        "INSERT /* inside; */ INTO n VALUES (2, 'b');",
+      ]);
+    });
+
+    test('parseStatements comment markers in strings', () {
+      var sql = "INSERT INTO n VALUES ('-- a; /* b;', \"c -- d;\");SELECT 1;";
+      expect(parseStatements(sql), [
+        "INSERT INTO n VALUES ('-- a; /* b;', \"c -- d;\");",
+        'SELECT 1;',
+      ]);
+    });
+
+    test('parseStatements unclosed comment', () {
+      expect(parseStatements('SELECT 1; /* not closed; SELECT 2;'), [
+        'SELECT 1;',
+      ]);
+      expect(parseStatements('-- only a comment'), isEmpty);
+      expect(parseStatements(''), isEmpty);
+    });
   });
 }
