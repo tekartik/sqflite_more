@@ -74,7 +74,18 @@ class Exp1Db {
     _changed();
   }
 
-  void _changed() => _changes.add(null);
+  /// Called after each change made through this object, not after a
+  /// [refresh]: the web app tells its other tabs.
+  void Function()? onLocalChange;
+
+  void _changed() {
+    _changes.add(null);
+    onLocalChange?.call();
+  }
+
+  /// The database was changed by someone else (another tab of the web app):
+  /// the streams read it again.
+  void refresh() => _changes.add(null);
 
   /// Todo lists sorted by name.
   Future<List<TodoList>> getLists() async {

@@ -3,8 +3,6 @@ import 'dart:convert';
 
 import 'package:flutter_driver/flutter_driver.dart';
 import 'package:sqflite_exp1_common/exp1_shared.dart';
-import 'package:vm_service/vm_service.dart' show IsolateRef;
-import 'package:vm_service/vm_service_io.dart';
 
 /// Default timeout of the driver commands.
 const exp1DriverTimeout = Duration(seconds: 30);
@@ -67,6 +65,10 @@ class Exp1State {
   /// True while a write transaction is held.
   bool get held => map['held'] == true;
 
+  /// The error of the app when it could not open its database (OPFS: held
+  /// by another tab), null otherwise.
+  String? get openError => map['openError'] as String?;
+
   /// Database path.
   String? get path => map['path'] as String?;
 
@@ -93,50 +95,12 @@ class Exp1State {
 /// Drives an exp1 app through flutter_driver, using the widget ids
 /// ([Exp1Ids]) and `requestData('state')`.
 class Exp1Driver {
-  /// Driver connected to the main isolate.
+  /// The flutter_driver of the app: of the session (VM service) or of a web
+  /// tab (DevTools protocol).
   final FlutterDriver driver;
 
-  Exp1Driver._(this.driver);
-
-  /// Connects to the main isolate of the app at [vmServiceUri] (the sqflite
-  /// isolate of sqflite_ffi is another isolate).
-  static Future<Exp1Driver> connect(String vmServiceUri) async {
-    var service = await vmServiceConnectUri(vmServiceUri);
-    int? isolateNumber;
-    try {
-      // Right after a hot restart the new main isolate can take a moment.
-      for (var i = 0; i < 50; i++) {
-        var vm = await service.getVM();
-        for (var isolate in vm.isolates ?? const <IsolateRef>[]) {
-          if (isolate.name == 'main') {
-            isolateNumber = int.tryParse(isolate.number ?? '');
-          }
-        }
-        if (isolateNumber != null) {
-          break;
-        }
-        await Future<void>.delayed(const Duration(milliseconds: 200));
-      }
-    } finally {
-      await service.dispose();
-    }
-    var driver = await FlutterDriver.connect(
-      dartVmServiceUrl: vmServiceUri,
-      isolateNumber: isolateNumber,
-      printCommunication: false,
-      logCommunicationToFile: false,
-    );
-    return Exp1Driver._(driver);
-  }
-
-  /// Closes the connection (not the app).
-  Future<void> close() async {
-    try {
-      await driver.close();
-    } catch (_) {
-      // The isolate might be gone (restart)
-    }
-  }
+  /// Drives the app behind [driver].
+  Exp1Driver.of(this.driver);
 
   /// The app state.
   Future<Exp1State> state() async {

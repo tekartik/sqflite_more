@@ -11,9 +11,9 @@ including hot restart and restart with a write transaction in progress.
 | [exp1_common](exp1_common) | database, UI, widget ids, scenario hooks | - |
 | [exp1_sqflite](exp1_sqflite) | `sqflite` plugin | Android, iOS, macOS |
 | [exp1_sqflite_ffi](exp1_sqflite_ffi) | `sqflite_ffi` (SQLite bundled by `package:sqlite3`) | Android, iOS, macOS, Linux, Windows |
-| [exp1_web](exp1_web) | `sqflite_common_ffi_web` (SQLite wasm in a shared worker, IndexedDB) | web |
+| [exp1_web](exp1_web) | `sqflite_common_ffi_web` (SQLite wasm in a shared worker, IndexedDB); `lib/main_opfs.dart`: `databaseFactoryFfiWebOpfs` (a dedicated worker, OPFS, sqflite_common_ffi_web 1.3.0), the `web_opfs` variant of the scenario tool | web |
 | [exp1_app](exp1_app) | merged: the plugin when supported (Android, iOS, macOS), `sqflite_ffi` on Linux and Windows, `sqflite_common_ffi_web` on the web | all |
-| [exp1_support](exp1_support) | scenario tool | host |
+| [exp1_support](exp1_support) | scenario tool: the exp1 variants, driver and scenarios, on the shared tooling of [tekartik_flutter_driver_build](https://github.com/tekartik/app_build.dart/tree/main/packages/flutter_driver_build) | host |
 
 Each app is a `main.dart` choosing a `DatabaseFactory` and calling
 `runExp1App()`. The common code never uses the global `databaseFactory`; the
@@ -49,8 +49,10 @@ flutter run -d linux
 ```
 
 The scenario tool does this for you (`flutter create` the first time, then
-the web setup). It runs the web setup only when `web/sqflite_sw.js` is
-missing: after upgrading `sqflite_common_ffi_web` or `sqflite_common_ffi`, run
+the web setup). It runs the web setup at each web run: the setup rebuilds the
+worker when the version of `sqflite_common_ffi_web` changed and copies a cached
+build otherwise. After changing `sqflite_common_ffi_web` or
+`sqflite_common_ffi` without a new version, run
 `dart run sqflite_common_ffi_web:setup --force` in `exp1_web` and `exp1_app`
 to test the new worker.
 
@@ -71,14 +73,23 @@ dart run tool/scenario_run.dart
 dart run tool/scenario_run.dart -v all -d emulator-5554
 # chosen scenarios, with the flutter run and app output
 dart run tool/scenario_run.dart -v web -d chrome -s crud,restart --verbose
+# the web variants in Chrome (extra arguments go to scenario_run.dart)
+dart run tool/scenario_run_web.dart
+dart run tool/scenario_run_opfs_web.dart -s crud
+# two windows of one Chrome, on the desktop to watch them
+dart run tool/scenario_run_web.dart -s two-tabs --chrome visible
+# another port when the one of the variant is in use (another run)
+dart run tool/scenario_run_web.dart --web-port 8771
 ```
 
-How it works:
+How it works (the launch, the driver connections, the web tabs and the
+command line are those of `tekartik_flutter_driver_build`; exp1_support
+holds what is specific to the apps):
 
 - The app is launched in debug with `flutter run --machine -d <device>
   --dart-define=EXP1_DRIVER=true`. The daemon protocol (stdin/stdout JSON)
-  gives the VM service uri, and handles hot restart (`app.restart`,
-  `fullRestart`) and stop (`app.stop`).
+  gives the VM service uri, and handles hot reload and hot restart
+  (`app.restart`, `fullRestart` false or true) and stop (`app.stop`).
 - With `EXP1_DRIVER`, the app enables the flutter_driver extension
   ([exp1_setup.dart](exp1_common/lib/src/app/exp1_setup.dart)). The tool
   connects to the `main` isolate (the sqflite_ffi isolate is another one)
@@ -93,15 +104,30 @@ How it works:
 - Checks read the database through `requestData('state')`: lists, counts
   from the views, and tasks, as JSON.
 - On a failure, a screenshot is saved in `.local/scenario_failures/` (not on
-  the web, where the driver has no screenshot).
+  the web, where the driver has no screenshot; `two-tabs` saves one per tab).
+- `two-tabs` does not use `flutter run`, which debugs a single tab in its own
+  Chrome profile: the tool builds the web app (`flutter build web --profile`,
+  driver extension enabled), serves it on a free port and opens it in two
+  windows of one Chrome (`FlutterWebTabs`: `--chrome headless`, `virtual` or
+  `visible`). Each window is driven by flutter_driver through the DevTools
+  protocol (`CdpFlutterDriver`): on the web the driver extension answers `window.$flutterDriver(command)`
+  in `window.$flutterDriverResult`, no VM service needed.
+- The tabs of the web app tell each other about their writes (a
+  `BroadcastChannel`,
+  [exp1_tab_changes_web.dart](exp1_common/lib/src/app/exp1_tab_changes_web.dart)):
+  sqflite has no change notification between tabs, each tab reads again
+  when told.
 
 Scenarios:
 
 | Scenario | Steps | Checks |
 |---|---|---|
 | `crud` | reset, add a list, add two tasks, toggle one, delete the list | counts from the views, cascade delete |
+| `hot-reload` | reset, add a list, open it, hot reload, add a task | still on the tasks page (the Dart state is kept), database writable through the connection opened before |
 | `hot-restart` | reset, add a list, hold a write transaction, hot restart | list kept, held task rolled back, database writable |
 | `restart` | reset, add a list, hold a write transaction, stop and launch | list persisted, held task rolled back, database writable |
+| `two-tabs` (web) | two windows of one Chrome: A adds a list, B adds a task to it, A marks it done, B deletes the list | each change is read in the other window, and shown there without any action |
+| `two-tabs` (web_opfs) | A opens the database, B opens the app, A leaves, B loads again | B is refused while A has the database (`NoModificationAllowedError`), then opens it with the data of A |
 
 Gotchas found on the way:
 
@@ -109,9 +135,18 @@ Gotchas found on the way:
   `flutter/material` widgets, not the `material_ui` ones: the tasks page
   back button has its own id.
 - On the web, IndexedDB is per origin, port included. The tool launches the
-  web apps on a fixed port (`--web-port`, 8761 for web, 8764 for merged);
+  web apps on a fixed port (`--web-port`, 8761 for web, 8762 for web_opfs,
+  8764 for merged; OPFS is per origin too);
   with the default random port, the data is lost at each launch.
 - The `app.debugPort` event comes after `app.started` on the web.
+- Two runs of a web variant at once (a second terminal, the IDE) fight for
+  its port: `flutter run` exits with "Address already in use". They also
+  share the Chrome profile Flutter keeps per project
+  (`.dart_tool/chrome-device`), which `restart` relies on: one run at a
+  time per app, `--web-port` only spares the port.
+- A window in the background does not draw (no animation frame): the two
+  tabs of `two-tabs` are two windows, and Chrome is started without
+  background throttling.
 
 ## Results
 
@@ -127,7 +162,16 @@ Gotchas found on the way:
 | merged | Linux (ffi) | PASS | PASS | PASS |
 | merged | Chrome (web) | PASS | **FAIL** | PASS |
 
-The hot restart releases the held transaction everywhere except on the web:
+2026-11-30, Flutter 3.50.1, Chrome 157, sqflite_common_ffi_web 1.3.1-wip
+(the web variants, all five scenarios):
+
+| Variant | crud | hot-reload | hot-restart | restart | two-tabs |
+|---|---|---|---|---|---|
+| web | PASS | PASS | PASS | PASS | PASS |
+| web_opfs | PASS | PASS | PASS | PASS | PASS |
+
+The hot restart released the held transaction everywhere except on the web,
+until sqflite_common_ffi_web 1.3.1:
 
 - **sqflite plugin:** the native connection survives the hot restart, and
   opening the single instance database again rolls back the active
@@ -138,4 +182,10 @@ The hot restart releases the held transaction everywhere except on the web:
 - **sqflite_common_ffi_web:** the shared worker outlives the page and keeps
   the transaction open. After the hot restart, opening the database never
   completes until every tab of the site is closed. A hot restart without an open
-  transaction works, data included.
+  transaction works, data included. Same with OPFS (`web_opfs`): its
+  dedicated worker is kept across hot restarts and keeps the transaction.
+  Fixed in 1.3.1: each call names its page and the run of its Dart code,
+  and the worker answers `recoveredInTransaction` when the page that
+  started the transaction opens the database again from a new run (a hot
+  restart), so sqflite_common rolls it back as it does with the plugin.
+  Another tab still waits for the transaction.

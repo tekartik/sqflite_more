@@ -1,5 +1,5 @@
 name: sqflite_exp1_support
-description: Scenario tool for the sqflite exp1 apps, driving them through `flutter run --machine` (hot restart, restart) and flutter_driver (widget ids).
+description: Scenario tool for the sqflite exp1 apps (variants, widget driver, scenarios), on the shared tooling of tekartik_flutter_driver_build.
 publish_to: none
 version: 0.1.0
 
@@ -13,9 +13,13 @@ dependencies:
   # Only the pure Dart library exp1_shared.dart is imported.
   sqflite_exp1_common:
     path: ../exp1_common
-  vm_service: ">=15.0.0"
-  args: ">=2.6.0"
   dev_build: ">=1.1.9"
+  # The scenario tooling: flutter run --machine, flutter_driver through the
+  # VM service or the DevTools protocol (web tabs), the command line.
+  tekartik_flutter_driver_build:
+    git:
+      url: https://github.com/tekartik/app_build.dart
+      path: packages/flutter_driver_build
   path: ">=1.9.1"
 
 dev_dependencies:

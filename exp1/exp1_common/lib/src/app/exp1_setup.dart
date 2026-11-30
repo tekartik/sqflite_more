@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter_driver/driver_extension.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:sqflite_common/sqlite_api.dart';
+import 'package:sqflite_exp1_common/src/app/exp1_tab_changes.dart';
 import 'package:sqflite_exp1_common/src/db/exp1_db.dart';
 import 'package:sqflite_exp1_common/src/ui/exp1_app.dart';
 
@@ -30,6 +31,7 @@ class Exp1Setup {
 
 Exp1Setup? _setup;
 Exp1Db? _db;
+String? _openError;
 
 /// To call first in `main()`, before any plugin call.
 ///
@@ -56,6 +58,8 @@ Future<String> _driverRequestData(String? message) async {
     'variant': setup?.variant,
     'implementation': setup?.implementation,
     'held': held,
+    // The database could not be opened (OPFS: held by another tab).
+    'openError': ?_openError,
   };
   // The database is locked while the transaction is held, and closed for a
   // moment during a reset: the tool polls again.
@@ -72,8 +76,21 @@ Future<String> _driverRequestData(String? message) async {
 /// Opens the exp1 database with [setup] and runs the app.
 Future<void> runExp1App(Exp1Setup setup) async {
   var db = Exp1Db(setup.databaseFactory);
-  await db.open();
   _setup = setup;
+  try {
+    await db.open();
+  } catch (e) {
+    _openError = '$e';
+    rethrow;
+  }
   _db = db;
+  // The tabs of the web app share the database: each one tells the others
+  // after a write, and reads again when told.
+  db.onLocalChange = exp1NotifyOtherTabs;
+  exp1OnOtherTabChange.listen((_) {
+    if (db.isOpen && !db.transactionHeld) {
+      db.refresh();
+    }
+  });
   runApp(Exp1App(setup: setup, db: db));
 }
